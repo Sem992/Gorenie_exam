@@ -1,0 +1,8 @@
+[
+  {"topic":"Горение газов","title":"Условие концентрационных пределов распространения пламени","source":"Лекция VIII","page":15,"image":"assets/figures/gas-flammability-limits.webp"},
+  {"topic":"Горение жидкостей","title":"Тепловой баланс испарения одиночной капли","source":"Лекция IX","page":17,"image":"assets/figures/liquid-drop-energy.webp"},
+  {"topic":"Горение твёрдых материалов","title":"Зависимость температуры твёрдого материала от расстояния до поверхности","source":"Лекция X","page":27,"image":"assets/figures/solid-surface-temperature.webp"},
+  {"topic":"Разновидности взрывов","title":"Схема классификации взрывов","source":"Лекция XII","page":32,"image":"assets/figures/explosion-classification.webp"},
+  {"topic":"Основные параметры взрыва","title":"Изменение давления при прохождении ударной волны","source":"Лекция XIII","page":6,"image":"assets/figures/shockwave-pressure.webp"},
+  {"topic":"Основные параметры взрыва","title":"Эмпирическая формула диаметра огневого шара","source":"Лекция XIII","page":21,"image":"assets/figures/fireball-diameter.webp"}
+]

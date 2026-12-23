@@ -1,0 +1,53 @@
+name: Validate and deploy GORENIE EXAM
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate question bank structure
+        run: python scripts/validate_questions.py
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Check static asset references
+        run: python scripts/check_static.py
+      - name: Check JavaScript syntax
+        run: node --check app.js
+      - name: Verify static assets
+        run: |
+          test -s index.html
+          test -s data/questions.json
+          test -s data/theory.json
+          test -s supabase/migrations/202612230002_gorenie_isolated_schema.sql
+          test -s supabase/migrations/202612230003_gorenie_security_and_leaderboard.sql
+  deploy:
+    needs: validate
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: '.'
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
