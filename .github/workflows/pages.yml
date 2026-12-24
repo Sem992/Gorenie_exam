@@ -29,6 +29,8 @@ jobs:
         run: python scripts/check_static.py
       - name: Check JavaScript syntax
         run: node --check app.js
+      - name: Check inline JavaScript syntax
+        run: python scripts/check_inline_js.py
       - name: Verify static assets
         run: |
           test -s index.html
