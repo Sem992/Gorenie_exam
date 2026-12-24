@@ -5,6 +5,7 @@
   const hasSupabase = !!(cfg.supabaseUrl && cfg.supabaseAnonKey && window.supabase?.createClient);
   const db = hasSupabase ? window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } }) : null;
   let currentUser = null, currentProfile = null, activeAttemptId = null, cloudReady = false;
+  let stateSyncReady=false,stateSyncTimer=null,stateSyncInFlight=false,stateSyncPending=false;
   let fullTheory = [], figures = [], cloudTopics = [], theorySearch = '', questionSearch = '', authMode = 'signin';
   const original = { render: window.render, setPage: window.setPage, start: window.start, record: window.record, finish: window.finish };
   const PAGE_LABELS = {home:'Обзор',exam:'Экзамен',training:'Тренировка',terms:'Термины',marathon:'Марафон',mistakes:'Ошибки',theory:'Теория',favorites:'Избранное',stats:'Статистика',leaderboard:'Рейтинг',profile:'Профиль',admin:'Администрирование'};
@@ -217,7 +218,6 @@
   window.check=window.checkExtended;
   window.toggleFav=(id)=>{S.favorites=S.favorites.includes(id)?S.favorites.filter(x=>x!==id):[...S.favorites,id];save();if(db&&currentUser){const p=S.favorites.includes(id)?db.from('gorenie_favorites').upsert({user_id:currentUser.id,question_id:id}):db.from('gorenie_favorites').delete().eq('user_id',currentUser.id).eq('question_id',id);safe(p)}render()};
   // persist on refresh: local fallback always, cloud session when authenticated.
-  let stateSyncReady=false,stateSyncTimer=null,stateSyncInFlight=false,stateSyncPending=false;
   async function pushCloudState(){
     if(!db||!currentUser||!stateSyncReady)return;
     if(stateSyncInFlight){stateSyncPending=true;return;}
