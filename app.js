@@ -188,8 +188,15 @@
   window.check=window.checkExtended;
   window.toggleFav=(id)=>{S.favorites=S.favorites.includes(id)?S.favorites.filter(x=>x!==id):[...S.favorites,id];save();if(db&&currentUser){const p=S.favorites.includes(id)?db.from('gorenie_favorites').upsert({user_id:currentUser.id,question_id:id}):db.from('gorenie_favorites').delete().eq('user_id',currentUser.id).eq('question_id',id);safe(p)}render()};
   // persist on refresh: local fallback always, cloud session when authenticated.
-  const oldPersist=window.persist;window.persist=()=>{if(quiz){S.active=quiz;save()}else if(S.active){save()}if(db&&currentUser)saveSession()};
-  window.addEventListener('beforeunload',()=>{if(quiz&&db&&currentUser)saveSession()});
+  const oldPersist=window.persist;
+  // index.html registered its original persist function before this file loaded.
+  // Remove that stale handler: it does not know about the extended quiz engine.
+  if(oldPersist)window.removeEventListener('beforeunload',oldPersist);
+  const persistAll=()=>{try{if(quiz){S.active=quiz;save()}else if(S.active){save()}if(db&&currentUser&&quiz)saveSession()}catch(e){console.error('Не удалось сохранить прогресс перед закрытием страницы',e)}};
+  window.persist= persistAll;
+  window.addEventListener('beforeunload',persistAll);
+  window.addEventListener('pagehide',persistAll);
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')persistAll()});
 
   // If signed in, persist all favorite/progress changes to Supabase. RLS is authoritative.
   if(S.active){quiz=S.active;activeAttemptId=quiz.attemptId||null;page=quiz.mode==='marathon'?'marathon':quiz.mode==='exam'?'exam':quiz.mode;}
