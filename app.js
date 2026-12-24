@@ -150,7 +150,7 @@
 
   function go(p){if(quiz && p!=='exam' && p!=='marathon'){} page=p;quiz=null;document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===p));render();}
   window.setPage=go;
-  window.render=function(){if(window.quiz){renderExtendedQuiz();return}const el=$('#main');if(!el)return;
+  window.render=function(){const el=$('#main');try{if(!el)return;if(quiz){renderExtendedQuiz();return}
     if(page==='home')el.innerHTML=home();
     else if(page==='theory')el.innerHTML=theoryPage();
     else if(['exam','training','terms'].includes(page))el.innerHTML=modePage(page);
@@ -161,7 +161,7 @@
     else if(page==='profile')el.innerHTML=profilePage();
     else if(page==='admin')el.innerHTML=adminPage();
     else el.innerHTML=home();
-  };
+  }catch(error){console.error('GORENIE render error:',error);if(el)el.innerHTML='<section class="panel"><h2>Не удалось отобразить страницу</h2><p class="muted">Ошибка JavaScript записана в консоль. Сохранённые данные не удалены.</p><button class="btn" onclick="location.reload()">Перезагрузить страницу</button></section>'}};
   function marathonPage(){return `<div class="pagehead"><div class="eyebrow">ДЛИТЕЛЬНАЯ ТРЕНИРОВКА</div><h1 class="heading">Марафон</h1><p class="sub">Выбери объём и пройди длинную серию без ограничения времени. Внутри одного марафона вопросы не повторяются.</p></div><div class="grid topicgrid">${[50,100,200].map(n=>`<section class="panel"><div class="eyebrow">ВОПРОСОВ</div><div class="stat-value">${n}</div><p class="small muted">Случайная выборка по всем темам и форматам.</p><button class="btn primary" onclick="start('marathon','',${n})" ${Q.length<n?'disabled':''}>Начать марафон</button></section>`).join('')}</div>${Q.length<200?`<div class="notice">Сейчас доступно ${Q.length} проверенных вопросов. Для марафона на 50/100/200 вопросов необходимо сначала расширить и проверить банк до нужного объёма. Повторы и искусственные записи не используются.</div>`:''}`}
   function theoryFiguresMarkup(){const rows=figures.filter(x=>x.topic===THEORY[ti].title);return rows.length?`<div class="sectionhead"><h3>Схемы и иллюстрации из материалов</h3></div><div class="grid two">${rows.map(f=>`<figure class="panel" style="margin:0;padding:12px"><img src="${esc2(f.image)}" alt="${esc2(f.title)}" loading="lazy" style="display:block;width:100%;height:auto;max-height:360px;object-fit:contain;background:#111214;border-radius:6px"><figcaption class="small muted" style="margin-top:9px">${esc2(f.title)} · ${esc2(f.source)}, стр. ${f.page}</figcaption></figure>`).join('')}</div>`:''}
   function sourceDocsMarkup(){const q=theorySearch.trim().toLocaleLowerCase('ru');const docs=fullTheory.filter(x=>!q||`${x.title} ${x.text}`.toLocaleLowerCase('ru').includes(q));return docs.length?docs.map(d=>`<details class="listitem"><summary><b>${esc2(d.title)}</b><span class="small muted"> · стр. ${d.page}</span></summary><div class="theory-page">${esc2(d.text)}</div></details>`).join(''):'<p class="muted small">Совпадений нет. Текст источников загружается из data/theory.json.</p>'}
