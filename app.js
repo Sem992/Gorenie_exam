@@ -125,11 +125,12 @@
     if(pr!==null)S.mistakes=[...new Set(S.mistakes||[])];
     if(active!==null){
       const cloudActive=active[0]||null;
-      activeAttemptId=cloudActive?.id||null;
-      if(S.active){activeAttemptId=S.active.attemptId||null;}
-      else if(cloudActive?.id){
+      activeAttemptId=S.active?.attemptId||cloudActive?.id||null;
+      // Keep unfinished sessions available for an explicit "Continue" action.
+      // Never change the current page or start rendering a quiz during page load.
+      if(!S.active&&cloudActive?.id){
         const sess=await safe(db.from('gorenie_exam_sessions').select('payload').eq('attempt_id',cloudActive.id).maybeSingle(),null);
-        if(sess?.payload){quiz=sess.payload;quiz.attemptId=cloudActive.id;activeAttemptId=cloudActive.id;page=quiz.mode==='marathon'?'marathon':quiz.mode==='exam'?'exam':quiz.mode;S.active=quiz;}
+        if(sess?.payload)S.active={...sess.payload,attemptId:cloudActive.id};
       }
     }
     cloudReady=true;
@@ -245,8 +246,10 @@
   window.addEventListener('pagehide',persistAll);
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')persistAll()});
 
-  // If signed in, persist all favorite/progress changes to Supabase. RLS is authoritative.
-  if(S.active){quiz=S.active;activeAttemptId=quiz.attemptId||null;page=quiz.mode==='marathon'?'marathon':quiz.mode==='exam'?'exam':quiz.mode;}
+  // A refresh always opens the overview. An unfinished session is resumed only
+  // after the user presses the explicit "Continue" button on the overview.
+  quiz=null;
+  page='home';
   if(db){refreshAuth();}
   const oldRender=window.render;window.render();
   const oldGo=go;const origGo=window.setPage;window.setPage=(p)=>{oldGo(p);if(p==='leaderboard')loadLeaderboard();if(p==='admin')loadAdminUsers()};
