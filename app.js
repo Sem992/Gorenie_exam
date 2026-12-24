@@ -53,15 +53,58 @@
   if(db) db.auth.onAuthStateChange((_event,session)=>{if(_event==='PASSWORD_RECOVERY')setTimeout(()=>openAuth('update'),0);currentUser=session?.user||null;setTimeout(async()=>{if(currentUser){currentProfile=await safe(db.from('gorenie_profiles').select('id,display_name,role,created_at').eq('id',currentUser.id).single());await loadCloudData()}else{currentProfile=null;activeAttemptId=null}renderAccount();render()},0)});
 
   async function loadPublishedQuestions(){if(!db||!currentUser)return;const rows=await safe(db.from('gorenie_questions').select('id,question_text,question_type,options,correct_answer,accepted_answers,matching_pairs,explanation,source_lecture,source_page,gorenie_topics(title)').eq('is_published',true),null);if(!rows?.length)return;const cloud=rows.map(r=>({id:r.id,topic:r.gorenie_topics?.title||'Без темы',type:r.question_type,q:r.question_text,options:r.options||[],correct:Array.isArray(r.correct_answer)?r.correct_answer:[],accepted:r.accepted_answers||[],pairs:r.matching_pairs||[],explanation:r.explanation,source:[r.source_lecture,r.source_page].filter(Boolean).join(' · ')}));const cloudIds=new Set(cloud.map(q=>q.id));Q=[...cloud,...Q.filter(q=>!cloudIds.has(q.id))];}
-  async function loadCloudData(){if(!db||!currentUser)return;await loadPublishedQuestions();cloudTopics=await safe(db.from('gorenie_topics').select('id,title,theory_content').order('sort_order'),[])||[];const [pr,fav,attempts,active]=await Promise.all([
-    safe(db.from('gorenie_question_progress').select('question_id,attempts,correct_attempts,consecutive_correct,is_mastered,needs_review').eq('user_id',currentUser.id),[]),
-    safe(db.from('gorenie_favorites').select('question_id').eq('user_id',currentUser.id),[]),
-    safe(db.from('gorenie_exam_attempts').select('id,mode,total_questions,correct_questions,score,started_at,completed_at,status').eq('user_id',currentUser.id).eq('status','completed').order('completed_at',{ascending:false}).limit(100),[]),
-    safe(db.from('gorenie_exam_attempts').select('id,mode,total_questions,started_at').eq('user_id',currentUser.id).eq('status','in_progress').order('started_at',{ascending:false}).limit(1),[])
-  ]);
-  pr.forEach(x=>{S.streaks[x.question_id]=x.consecutive_correct||0});S.progress=Object.fromEntries(pr.map(x=>[x.question_id,{attempts:x.attempts||0,correct_attempts:x.correct_attempts||0,consecutive_correct:x.consecutive_correct||0,is_mastered:!!x.is_mastered,needs_review:!!x.needs_review}]));S.favorites=fav.map(x=>x.question_id);S.mistakes=pr.filter(x=>x.needs_review).map(x=>x.question_id);
-  S.attempts=attempts.map(a=>({date:a.completed_at||a.started_at,label:a.mode,correct:a.correct_questions,total:a.total_questions,score:Number(a.score)||0}));
-  activeAttemptId=active[0]?.id||null;if(activeAttemptId){const sess=await safe(db.from('gorenie_exam_sessions').select('payload').eq('attempt_id',activeAttemptId).maybeSingle());if(sess?.payload){quiz=sess.payload;page=quiz.mode==='marathon'?'marathon':'exam';S.active=quiz;}}cloudReady=true;save();
+  const MODE_LABELS={exam:'Экзамен',training:'Тренировка',terms:'Терминология',marathon:'Марафон',mistakes:'Работа над ошибками',favorites:'Избранное',gorenie_favorites:'Избранное'};
+  function mergeAttempts(localRows,cloudRows){
+    const rows=[...(Array.isArray(localRows)?localRows:[])];
+    for(const a of cloudRows){
+      const label=MODE_LABELS[a.mode]||a.mode;
+      const cloudDate=a.completed_at||a.started_at;
+      const duplicate=rows.some(x=>{
+        if(a.id&&x.attemptId===a.id)return true;
+        if((x.label||'')!==label||Number(x.total)!==Number(a.total_questions)||Number(x.correct)!==Number(a.correct_questions)||Number(x.score)!==Number(a.score))return false;
+        const delta=Math.abs(new Date(x.date||0).getTime()-new Date(cloudDate||0).getTime());
+        return Number.isFinite(delta)&&delta<5*60*1000;
+      });
+      if(!duplicate)rows.push({attemptId:a.id,date:cloudDate,label,correct:a.correct_questions,total:a.total_questions,score:Number(a.score)||0});
+      else {const match=rows.find(x=>x.attemptId===a.id)||rows.find(x=>(x.label||'')===label&&Number(x.total)===Number(a.total_questions)&&Number(x.correct)===Number(a.correct_questions)&&Number(x.score)===Number(a.score)&&Math.abs(new Date(x.date||0).getTime()-new Date(cloudDate||0).getTime())<5*60*1000);if(match&&a.id)match.attemptId=a.id;}
+    }
+    return rows.sort((a,b)=>new Date(b.date||0)-new Date(a.date||0));
+  }
+  async function loadCloudData(){
+    if(!db||!currentUser)return;
+    await loadPublishedQuestions();
+    const topics=await safe(db.from('gorenie_topics').select('id,title,theory_content').order('sort_order'),null);
+    if(topics!==null)cloudTopics=topics||[];
+    const [pr,fav,attempts,active]=await Promise.all([
+      safe(db.from('gorenie_question_progress').select('question_id,attempts,correct_attempts,consecutive_correct,is_mastered,needs_review').eq('user_id',currentUser.id),null),
+      safe(db.from('gorenie_favorites').select('question_id').eq('user_id',currentUser.id),null),
+      safe(db.from('gorenie_exam_attempts').select('id,mode,total_questions,correct_questions,score,started_at,completed_at,status').eq('user_id',currentUser.id).eq('status','completed').order('completed_at',{ascending:false}).limit(100),null),
+      safe(db.from('gorenie_exam_attempts').select('id,mode,total_questions,started_at').eq('user_id',currentUser.id).eq('status','in_progress').order('started_at',{ascending:false}).limit(1),null)
+    ]);
+    // Never replace a local collection with an empty fallback after a failed cloud request.
+    if(pr!==null){
+      S.progress=S.progress||{};S.streaks=S.streaks||{};S.mistakes=S.mistakes||[];
+      for(const x of pr){
+        const local=S.progress[x.question_id]||{};
+        const cloud={attempts:x.attempts||0,correct_attempts:x.correct_attempts||0,consecutive_correct:x.consecutive_correct||0,is_mastered:!!x.is_mastered,needs_review:!!x.needs_review};
+        S.progress[x.question_id]={attempts:Math.max(local.attempts||0,cloud.attempts),correct_attempts:Math.max(local.correct_attempts||0,cloud.correct_attempts),consecutive_correct:Math.max(local.consecutive_correct||0,cloud.consecutive_correct),is_mastered:!!local.is_mastered||cloud.is_mastered,needs_review:Object.prototype.hasOwnProperty.call(local,'needs_review')?!!local.needs_review:cloud.needs_review};
+        S.streaks[x.question_id]=Math.max(S.streaks[x.question_id]||0,cloud.consecutive_correct);
+        if(cloud.needs_review&&!S.mistakes.includes(x.question_id))S.mistakes.push(x.question_id);
+      }
+    }
+    if(fav!==null)S.favorites=[...new Set([...(S.favorites||[]),...fav.map(x=>x.question_id)])];
+    if(attempts!==null)S.attempts=mergeAttempts(S.attempts,attempts);
+    if(pr!==null)S.mistakes=[...new Set(S.mistakes||[])];
+    if(active!==null){
+      const cloudActive=active[0]||null;
+      activeAttemptId=cloudActive?.id||null;
+      if(cloudActive?.id&&!S.active){
+        const sess=await safe(db.from('gorenie_exam_sessions').select('payload').eq('attempt_id',cloudActive.id).maybeSingle(),null);
+        if(sess?.payload){quiz=sess.payload;page=quiz.mode==='marathon'?'marathon':quiz.mode==='exam'?'exam':quiz.mode;S.active=quiz;}
+      }
+    }
+    cloudReady=true;
+    save();
   }
   async function createAttempt(mode,total){if(!db||!currentUser)return null;const row=await safe(db.from('gorenie_exam_attempts').insert({user_id:currentUser.id,mode,total_questions:total,status:'in_progress'}).select('id').single());return row?.id||null}
   async function saveSession(){if(!db||!currentUser||!quiz||!activeAttemptId)return;await safe(db.from('gorenie_exam_sessions').upsert({attempt_id:activeAttemptId,user_id:currentUser.id,payload:quiz,updated_at:new Date().toISOString()},{onConflict:'attempt_id'}));}
@@ -135,7 +178,7 @@
   window.moveExtended=d=>{quiz.index=Math.max(0,Math.min(quiz.ids.length-1,quiz.index+d));persist();saveSession();renderExtendedQuiz()};window.jumpExtended=i=>{quiz.index=i;persist();saveSession();renderExtendedQuiz()};
   window.quitExtended=()=>{if(confirm('Выйти из текущего занятия? Незавершённая сессия будет сохранена.')){saveSession();quiz=null;render()}};
   window.openQuestionTheory=t=>{ti=Math.max(0,TOPICS.indexOf(t));go('theory')};
-  async function finishExtended(){if(!quiz)return;const completedQuiz=quiz;clearInterval(window.tick);let n=quiz.ids.length,c=0;quiz.ids.forEach(id=>{const q=Q.find(x=>x.id===id),v=quiz.answers[id],ok=correct(q,v);if(ok)c++;if(quiz.mode==='exam'&&!quiz.recorded.includes(id))record(q,v)});await Promise.all(window.__answerWrites||[]);const score=n?Math.round(c/n*100):0,label=quiz.mode==='exam'?'Экзамен':quiz.mode==='marathon'?'Марафон':quiz.mode==='terms'?'Терминология':quiz.mode==='mistakes'?'Работа над ошибками':quiz.mode==='favorites'?'Избранное':'Тренировка';S.attempts.push({date:new Date().toISOString(),label,correct:c,total:n,score});S.active=null;save();await completeAttempt(score,c,n);quiz=null;activeAttemptId=null;const el=$('#main');el.innerHTML=`<div class="quizwrap"><section class="panel qpanel"><div class="eyebrow">РЕЗУЛЬТАТ ЗАНЯТИЯ</div><h1 class="heading">${label} завершён</h1><div class="resultscore">${score}%</div><p class="muted">${c} правильных ответов из ${n}</p><div class="progress"><i style="width:${score}%"></i></div><div class="grid stats"><div><div class="stat-label">Верно</div><div class="stat-value">${c}</div></div><div><div class="stat-label">Ошибки</div><div class="stat-value">${n-c}</div></div><div><div class="stat-label">Освоено всего</div><div class="stat-value">${mastered()}</div></div></div><div class="sectionhead"><h3>Разбор ответов</h3></div><div class="list">${quizResultRows(completedQuiz)}</div><div class="actions"><button class="btn primary" onclick="setPage('mistakes')">Разобрать ошибки</button><button class="btn" onclick="setPage('home')">На главную</button></div></section></div>`;renderAccount()}
+  async function finishExtended(){if(!quiz)return;const completedQuiz=quiz;clearInterval(window.tick);let n=quiz.ids.length,c=0;quiz.ids.forEach(id=>{const q=Q.find(x=>x.id===id),v=quiz.answers[id],ok=correct(q,v);if(ok)c++;if(quiz.mode==='exam'&&!quiz.recorded.includes(id))record(q,v)});await Promise.all(window.__answerWrites||[]);const score=n?Math.round(c/n*100):0,label=quiz.mode==='exam'?'Экзамен':quiz.mode==='marathon'?'Марафон':quiz.mode==='terms'?'Терминология':quiz.mode==='mistakes'?'Работа над ошибками':quiz.mode==='favorites'?'Избранное':'Тренировка';S.attempts.push({attemptId:activeAttemptId||null,date:new Date().toISOString(),label,correct:c,total:n,score});S.active=null;save();await completeAttempt(score,c,n);quiz=null;activeAttemptId=null;const el=$('#main');el.innerHTML=`<div class="quizwrap"><section class="panel qpanel"><div class="eyebrow">РЕЗУЛЬТАТ ЗАНЯТИЯ</div><h1 class="heading">${label} завершён</h1><div class="resultscore">${score}%</div><p class="muted">${c} правильных ответов из ${n}</p><div class="progress"><i style="width:${score}%"></i></div><div class="grid stats"><div><div class="stat-label">Верно</div><div class="stat-value">${c}</div></div><div><div class="stat-label">Ошибки</div><div class="stat-value">${n-c}</div></div><div><div class="stat-label">Освоено всего</div><div class="stat-value">${mastered()}</div></div></div><div class="sectionhead"><h3>Разбор ответов</h3></div><div class="list">${quizResultRows(completedQuiz)}</div><div class="actions"><button class="btn primary" onclick="setPage('mistakes')">Разобрать ошибки</button><button class="btn" onclick="setPage('home')">На главную</button></div></section></div>`;renderAccount()}
   function quizResultRows(qz){return qz.ids.map(id=>{const q=Q.find(x=>x.id===id),ok=correct(q,qz.answers[id]);return `<div class="listitem"><div><b>${esc2(q.q)}</b><div class="small ${ok?'status-ok':'status-bad'}">${ok?'Верно':'Ошибка'} · ${esc2(q.source||'')}</div><div class="small muted">${esc2(q.explanation)}</div></div><span class="pill">${q.type}</span></div>`}).join('')}
   window.finishExtended=finishExtended;
   window.finish=finishExtended;
@@ -144,11 +187,11 @@
   window.check=window.checkExtended;
   window.toggleFav=(id)=>{S.favorites=S.favorites.includes(id)?S.favorites.filter(x=>x!==id):[...S.favorites,id];save();if(db&&currentUser){const p=S.favorites.includes(id)?db.from('gorenie_favorites').upsert({user_id:currentUser.id,question_id:id}):db.from('gorenie_favorites').delete().eq('user_id',currentUser.id).eq('question_id',id);safe(p)}render()};
   // persist on refresh: local fallback always, cloud session when authenticated.
-  const oldPersist=window.persist;window.persist=()=>{if(quiz?.mode==='exam'||quiz?.mode==='marathon'){S.active=quiz;save()}if(db&&currentUser)saveSession()};
+  const oldPersist=window.persist;window.persist=()=>{if(quiz){S.active=quiz;save()}else if(S.active){save()}if(db&&currentUser)saveSession()};
   window.addEventListener('beforeunload',()=>{if(quiz&&db&&currentUser)saveSession()});
 
   // If signed in, persist all favorite/progress changes to Supabase. RLS is authoritative.
-  if(!db&&S.active){quiz=S.active;page=quiz.mode==='marathon'?'marathon':'exam'}
+  if(S.active){quiz=S.active;page=quiz.mode==='marathon'?'marathon':quiz.mode==='exam'?'exam':quiz.mode;}
   if(db){refreshAuth();}
   const oldRender=window.render;window.render();
   const oldGo=go;const origGo=window.setPage;window.setPage=(p)=>{oldGo(p);if(p==='leaderboard')loadLeaderboard();if(p==='admin')loadAdminUsers()};
