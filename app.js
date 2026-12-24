@@ -75,13 +75,17 @@
     await loadPublishedQuestions();
     const topics=await safe(db.from('gorenie_topics').select('id,title,theory_content').order('sort_order'),null);
     if(topics!==null)cloudTopics=topics||[];
-    const [pr,fav,attempts,active,cloudSnapshot]=await Promise.all([
+    const [pr,fav,attempts,active,cloudSnapshotResult]=await Promise.all([
       safe(db.from('gorenie_question_progress').select('question_id,attempts,correct_attempts,consecutive_correct,is_mastered,needs_review').eq('user_id',currentUser.id),null),
       safe(db.from('gorenie_favorites').select('question_id').eq('user_id',currentUser.id),null),
       safe(db.from('gorenie_exam_attempts').select('id,mode,total_questions,correct_questions,score,started_at,completed_at,status').eq('user_id',currentUser.id).eq('status','completed').order('completed_at',{ascending:false}).limit(100),null),
       safe(db.from('gorenie_exam_attempts').select('id,mode,total_questions,started_at').eq('user_id',currentUser.id).eq('status','in_progress').order('started_at',{ascending:false}).limit(1),null),
-      safe(db.from('gorenie_user_state').select('state,updated_at').eq('user_id',currentUser.id).maybeSingle(),null)
+      db.from('gorenie_user_state').select('state,updated_at').eq('user_id',currentUser.id).maybeSingle()
     ]);
+
+    const cloudSnapshot=cloudSnapshotResult?.data||null;
+    const cloudSnapshotLoaded=!cloudSnapshotResult?.error;
+    if(cloudSnapshotResult?.error)console.error('Could not load cloud progress snapshot:',cloudSnapshotResult.error);
     // Merge the durable per-account snapshot with browser storage before syncing anything.
     if(cloudSnapshot?.state&&typeof cloudSnapshot.state==='object'){
       const remote=cloudSnapshot.state,local=S;
@@ -128,7 +132,7 @@
       }
     }
     cloudReady=true;
-    stateSyncReady=true;
+    stateSyncReady=cloudSnapshotLoaded;
     save();
     scheduleCloudStateSync();
   }
