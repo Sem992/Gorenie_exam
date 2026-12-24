@@ -98,9 +98,10 @@
     if(active!==null){
       const cloudActive=active[0]||null;
       activeAttemptId=cloudActive?.id||null;
-      if(cloudActive?.id&&!S.active){
+      if(S.active){activeAttemptId=S.active.attemptId||null;}
+      else if(cloudActive?.id){
         const sess=await safe(db.from('gorenie_exam_sessions').select('payload').eq('attempt_id',cloudActive.id).maybeSingle(),null);
-        if(sess?.payload){quiz=sess.payload;page=quiz.mode==='marathon'?'marathon':quiz.mode==='exam'?'exam':quiz.mode;S.active=quiz;}
+        if(sess?.payload){quiz=sess.payload;quiz.attemptId=cloudActive.id;activeAttemptId=cloudActive.id;page=quiz.mode==='marathon'?'marathon':quiz.mode==='exam'?'exam':quiz.mode;S.active=quiz;}
       }
     }
     cloudReady=true;
@@ -164,7 +165,7 @@
 
   // Complete question engine: four question types, exam timer, marathon, resumable sessions.
   window.start=async function(mode,topic='',requestedCount=null){let pool=[...Q];if(mode==='terms')pool=pool.filter(q=>q.type==='term');if(mode==='training'){const t=topic||$('#topicSelect')?.value||'';if(t)pool=pool.filter(q=>q.topic===t);pool=shuffle(pool).slice(0,Math.min(Number($('#countSelect')?.value||10),pool.length))}else if(mode==='exam'){if(pool.length<20){notify(`Для экзамена нужно 20 вопросов. Сейчас доступно ${pool.length}.`);return}pool=shuffle(pool).slice(0,20)}else if(mode==='marathon'){const n=Number(requestedCount||50);if(pool.length<n){notify(`Для марафона на ${n} вопросов нужно ${n} уникальных заданий. Сейчас доступно ${pool.length}.`);return}pool=shuffle(pool).slice(0,n)}else if(mode==='mistakes'||mode==='favorites'){const ids=mode==='mistakes'?S.mistakes:S.favorites;pool=pool.filter(q=>ids.includes(q.id));if(topic)pool=pool.filter(q=>q.topic===topic);pool=shuffle(pool)}else pool=shuffle(pool);
-    if(!pool.length){notify('В этом режиме пока нет вопросов');return}quiz={mode,ids:pool.map(q=>q.id),answers:{},checked:{},recorded:[],index:0,started:Date.now(),deadline:mode==='exam'?Date.now()+20*60*1000:null};window.__answerWrites=[];activeAttemptId=await createAttempt(mode,pool.length);persist();await saveSession();renderExtendedQuiz();};
+    if(!pool.length){notify('В этом режиме пока нет вопросов');return}quiz={mode,ids:pool.map(q=>q.id),answers:{},checked:{},recorded:[],index:0,started:Date.now(),deadline:mode==='exam'?Date.now()+20*60*1000:null};window.__answerWrites=[];activeAttemptId=await createAttempt(mode,pool.length);quiz.attemptId=activeAttemptId;persist();await saveSession();renderExtendedQuiz();};
   window.record=function(q,v){if(!quiz||quiz.recorded.includes(q.id))return;quiz.recorded.push(q.id);const ok=correct(q,v);S.streaks[q.id]=ok?(S.streaks[q.id]||0)+1:0;S.progress=S.progress||{};const prev=S.progress[q.id]||{attempts:0,correct_attempts:0};S.progress[q.id]={attempts:prev.attempts+1,correct_attempts:prev.correct_attempts+(ok?1:0),consecutive_correct:S.streaks[q.id],is_mastered:S.streaks[q.id]>=3,needs_review:!ok};if(!ok&&!S.mistakes.includes(q.id))S.mistakes.push(q.id);if(ok&&S.streaks[q.id]>=3)S.mistakes=S.mistakes.filter(x=>x!==q.id);save();if(window.__answerWrites)window.__answerWrites.push(saveAnswer(q,v,ok));else saveAnswer(q,v,ok)};
   function normalizeAnswer(v){return String(v??'').trim().toLocaleLowerCase('ru').replace(/ё/g,'е').replace(/\s+/g,' ')}
   window.correct=function(q,v){if(!q)return false;if(q.type==='term')return (q.accepted||[]).some(a=>normalizeAnswer(a)===normalizeAnswer(v));if(q.type==='matching'){if(!v||typeof v!=='object')return false;return (q.pairs||[]).every((p,i)=>String(v[i])===String(p.right))}const a=Array.isArray(v)?[...v].sort((x,y)=>x-y):[];const b=[...(q.correct||[])].sort((x,y)=>x-y);return a.length===b.length&&a.every((x,i)=>x===b[i])};
@@ -191,7 +192,7 @@
   window.addEventListener('beforeunload',()=>{if(quiz&&db&&currentUser)saveSession()});
 
   // If signed in, persist all favorite/progress changes to Supabase. RLS is authoritative.
-  if(S.active){quiz=S.active;page=quiz.mode==='marathon'?'marathon':quiz.mode==='exam'?'exam':quiz.mode;}
+  if(S.active){quiz=S.active;activeAttemptId=quiz.attemptId||null;page=quiz.mode==='marathon'?'marathon':quiz.mode==='exam'?'exam':quiz.mode;}
   if(db){refreshAuth();}
   const oldRender=window.render;window.render();
   const oldGo=go;const origGo=window.setPage;window.setPage=(p)=>{oldGo(p);if(p==='leaderboard')loadLeaderboard();if(p==='admin')loadAdminUsers()};
