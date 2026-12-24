@@ -19,8 +19,13 @@ const THEORY=[
 {title:'Основные параметры взрыва',src:'Лекция XIII · методичка, глава 13',body:`<h3>Ударные волны</h3><p>Ударная волна — область резкого и сильного сжатия среды, распространяющаяся от центра взрыва со сверхзвуковой скоростью.</p><p>По среде распространения выделяются воздушные волны, волны в водной среде и сейсмовзрывные волны в грунте.</p><h3>Фазы</h3><p>Фаза сжатия — время, в течение которого давление выше атмосферного. Фаза разрежения — время, в течение которого давление ниже атмосферного.</p><h3>Параметры ударной волны</h3><ul><li>Избыточное давление во фронте ударной волны.</li><li>Скоростной напор.</li><li>Время действия.</li><li>Импульс волны.</li></ul><h3>Параметры взрыва в замкнутом объёме</h3><ul><li>Максимальное давление взрыва.</li><li>Скорость нарастания давления.</li><li>Температура взрыва.</li><li>Время достижения максимального давления.</li></ul>`}
 ];
 let Q=[],S=load(),page='home',quiz=null,ti=0;
-function load(){try{return JSON.parse(localStorage.getItem(KEY))||{streaks:{},mistakes:[],favorites:[],attempts:[],active:null}}catch(e){return{streaks:{},mistakes:[],favorites:[],attempts:[],active:null}}}
-function save(){localStorage.setItem(KEY,JSON.stringify(S))}
+const BACKUP_KEY=KEY+'_backup';
+function emptyState(){return{streaks:{},mistakes:[],favorites:[],attempts:[],active:null,progress:{}}}
+function stateScore(x){if(!x||typeof x!=='object')return -1;return Object.keys(x.progress||{}).length*100+Object.keys(x.streaks||{}).length*10+(x.attempts||[]).length*5+(x.mistakes||[]).length*2+(x.favorites||[]).length}
+function readState(key){try{const raw=localStorage.getItem(key);if(!raw)return null;const x=JSON.parse(raw);return x&&typeof x==='object'?x:null}catch(e){return null}}
+function load(){const a=readState(KEY),b=readState(BACKUP_KEY);if(a&&b&&a._localSavedAt&&b._localSavedAt&&a._localSavedAt!==b._localSavedAt)return a._localSavedAt>b._localSavedAt?a:b;return stateScore(b)>stateScore(a)?b:(a||b||emptyState())}
+function save(){try{S._localSavedAt=Date.now();const raw=JSON.stringify(S);localStorage.setItem(KEY,raw);localStorage.setItem(BACKUP_KEY,raw)}catch(e){console.error('Не удалось записать локальный прогресс',e)}}
+window.__gorenieLocalSave=save;
 function shuffle(a){let x=[...a];for(let i=x.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[x[i],x[j]]=[x[j],x[i]]}return x}
 function mastered(){return Object.values(S.streaks).filter(v=>v>=3).length}
 function average(){return S.attempts.length?Math.round(S.attempts.reduce((a,x)=>a+x.score,0)/S.attempts.length):0}

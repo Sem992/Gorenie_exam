@@ -50,7 +50,7 @@
 
   async function refreshAuth(){if(!db){renderAccount();return}const {data}=await db.auth.getSession();currentUser=data.session?.user||null;if(currentUser){currentProfile=await safe(db.from('gorenie_profiles').select('id,display_name,role,created_at').eq('id',currentUser.id).single());await loadCloudData()}renderAccount();}
   function renderAccount(){if(!profileSlot)return;profileSlot.innerHTML=currentUser?`<button class="btn ghost" id="accountBtn"><span class="account-row"><span class="avatar">${esc2((currentProfile?.display_name||currentUser.email||'С').slice(0,1).toUpperCase())}</span><span>${esc2(currentProfile?.display_name||currentUser.email)}</span></span></button>`:`<button class="btn ghost" id="accountBtn">${hasSupabase?'Войти':'Локальный режим'}</button>`;$('#accountBtn')?.addEventListener('click',()=>currentUser?go('profile'):openAuth());}
-  if(db) db.auth.onAuthStateChange((_event,session)=>{if(_event==='PASSWORD_RECOVERY')setTimeout(()=>openAuth('update'),0);currentUser=session?.user||null;setTimeout(async()=>{if(currentUser){currentProfile=await safe(db.from('gorenie_profiles').select('id,display_name,role,created_at').eq('id',currentUser.id).single());await loadCloudData()}else{currentProfile=null;activeAttemptId=null}renderAccount();render()},0)});
+  if(db) db.auth.onAuthStateChange((_event,session)=>{if(_event==='PASSWORD_RECOVERY')setTimeout(()=>openAuth('update'),0);currentUser=session?.user||null;setTimeout(async()=>{if(currentUser){currentProfile=await safe(db.from('gorenie_profiles').select('id,display_name,role,created_at').eq('id',currentUser.id).single());await loadCloudData()}else{currentProfile=null;activeAttemptId=null;stateSyncReady=false}renderAccount();render()},0)});
 
   async function loadPublishedQuestions(){if(!db||!currentUser)return;const rows=await safe(db.from('gorenie_questions').select('id,question_text,question_type,options,correct_answer,accepted_answers,matching_pairs,explanation,source_lecture,source_page,gorenie_topics(title)').eq('is_published',true),null);if(!rows?.length)return;const cloud=rows.map(r=>({id:r.id,topic:r.gorenie_topics?.title||'Без темы',type:r.question_type,q:r.question_text,options:r.options||[],correct:Array.isArray(r.correct_answer)?r.correct_answer:[],accepted:r.accepted_answers||[],pairs:r.matching_pairs||[],explanation:r.explanation,source:[r.source_lecture,r.source_page].filter(Boolean).join(' · ')}));const cloudIds=new Set(cloud.map(q=>q.id));Q=[...cloud,...Q.filter(q=>!cloudIds.has(q.id))];}
   const MODE_LABELS={exam:'Экзамен',training:'Тренировка',terms:'Терминология',marathon:'Марафон',mistakes:'Работа над ошибками',favorites:'Избранное',gorenie_favorites:'Избранное'};
@@ -75,12 +75,35 @@
     await loadPublishedQuestions();
     const topics=await safe(db.from('gorenie_topics').select('id,title,theory_content').order('sort_order'),null);
     if(topics!==null)cloudTopics=topics||[];
-    const [pr,fav,attempts,active]=await Promise.all([
+    const [pr,fav,attempts,active,cloudSnapshot]=await Promise.all([
       safe(db.from('gorenie_question_progress').select('question_id,attempts,correct_attempts,consecutive_correct,is_mastered,needs_review').eq('user_id',currentUser.id),null),
       safe(db.from('gorenie_favorites').select('question_id').eq('user_id',currentUser.id),null),
       safe(db.from('gorenie_exam_attempts').select('id,mode,total_questions,correct_questions,score,started_at,completed_at,status').eq('user_id',currentUser.id).eq('status','completed').order('completed_at',{ascending:false}).limit(100),null),
-      safe(db.from('gorenie_exam_attempts').select('id,mode,total_questions,started_at').eq('user_id',currentUser.id).eq('status','in_progress').order('started_at',{ascending:false}).limit(1),null)
+      safe(db.from('gorenie_exam_attempts').select('id,mode,total_questions,started_at').eq('user_id',currentUser.id).eq('status','in_progress').order('started_at',{ascending:false}).limit(1),null),
+      safe(db.from('gorenie_user_state').select('state,updated_at').eq('user_id',currentUser.id).maybeSingle(),null)
     ]);
+    // Merge the durable per-account snapshot with browser storage before syncing anything.
+    if(cloudSnapshot?.state&&typeof cloudSnapshot.state==='object'){
+      const remote=cloudSnapshot.state,local=S;
+      const progress={...(remote.progress||{})};
+      for(const [id,p] of Object.entries(local.progress||{})){
+        const c=progress[id]||{};
+        const localNewer=Date.parse(p.updated_at||0)>=Date.parse(c.updated_at||0);
+        progress[id]={attempts:Math.max(p.attempts||0,c.attempts||0),correct_attempts:Math.max(p.correct_attempts||0,c.correct_attempts||0),consecutive_correct:Math.max(p.consecutive_correct||0,c.consecutive_correct||0),is_mastered:!!p.is_mastered||!!c.is_mastered,needs_review:localNewer?!!p.needs_review:!!c.needs_review,updated_at:localNewer?(p.updated_at||c.updated_at):(c.updated_at||p.updated_at)};
+      }
+      S.progress=progress;
+      S.streaks={...(remote.streaks||{}),...(local.streaks||{})};
+      for(const [id,v] of Object.entries(remote.streaks||{}))S.streaks[id]=Math.max(v||0,(local.streaks||{})[id]||0);
+      S.mistakes=[...new Set([...(remote.mistakes||[]),...(local.mistakes||[])])];
+      S.favorites=[...new Set([...(remote.favorites||[]),...(local.favorites||[])])];
+      const rows=[...(local.attempts||[])];
+      for(const a of (remote.attempts||[])){
+        const duplicate=rows.some(x=>(a.attemptId&&x.attemptId===a.attemptId)||((x.label||'')===(a.label||'')&&Number(x.total)===Number(a.total)&&Number(x.correct)===Number(a.correct)&&Number(x.score)===Number(a.score)&&Math.abs(new Date(x.date||0).getTime()-new Date(a.date||0).getTime())<5*60*1000));
+        if(!duplicate)rows.push(a);
+      }
+      S.attempts=rows.sort((a,b)=>new Date(b.date||0)-new Date(a.date||0));
+      if(!S.active&&remote.active)S.active=remote.active;
+    }
     // Never replace a local collection with an empty fallback after a failed cloud request.
     if(pr!==null){
       S.progress=S.progress||{};S.streaks=S.streaks||{};S.mistakes=S.mistakes||[];
@@ -105,9 +128,11 @@
       }
     }
     cloudReady=true;
+    stateSyncReady=true;
     save();
+    scheduleCloudStateSync();
   }
-  async function createAttempt(mode,total){if(!db||!currentUser)return null;const row=await safe(db.from('gorenie_exam_attempts').insert({user_id:currentUser.id,mode,total_questions:total,status:'in_progress'}).select('id').single());return row?.id||null}
+  async function createAttempt(mode,total){if(!db||!currentUser)return null;const cloudMode=mode==='favorites'?'gorenie_favorites':mode;const row=await safe(db.from('gorenie_exam_attempts').insert({user_id:currentUser.id,mode:cloudMode,total_questions:total,status:'in_progress'}).select('id').single());return row?.id||null}
   async function saveSession(){if(!db||!currentUser||!quiz||!activeAttemptId)return;await safe(db.from('gorenie_exam_sessions').upsert({attempt_id:activeAttemptId,user_id:currentUser.id,payload:quiz,updated_at:new Date().toISOString()},{onConflict:'attempt_id'}));}
   async function saveAnswer(q,v,ok){if(!db||!currentUser||!activeAttemptId)return;return safe(db.rpc('gorenie_submit_question_answer',{p_attempt_id:activeAttemptId,p_question_id:q.id,p_answer:v??null}));}
   async function completeAttempt(score,correctCount,total){if(!db||!currentUser||!activeAttemptId)return;const done=await safe(db.rpc('gorenie_finish_exam_attempt',{p_attempt_id:activeAttemptId}),null);if(done!==null)activeAttemptId=null;}
@@ -166,7 +191,7 @@
   // Complete question engine: four question types, exam timer, marathon, resumable sessions.
   window.start=async function(mode,topic='',requestedCount=null){let pool=[...Q];if(mode==='terms')pool=pool.filter(q=>q.type==='term');if(mode==='training'){const t=topic||$('#topicSelect')?.value||'';if(t)pool=pool.filter(q=>q.topic===t);pool=shuffle(pool).slice(0,Math.min(Number($('#countSelect')?.value||10),pool.length))}else if(mode==='exam'){if(pool.length<20){notify(`Для экзамена нужно 20 вопросов. Сейчас доступно ${pool.length}.`);return}pool=shuffle(pool).slice(0,20)}else if(mode==='marathon'){const n=Number(requestedCount||50);if(pool.length<n){notify(`Для марафона на ${n} вопросов нужно ${n} уникальных заданий. Сейчас доступно ${pool.length}.`);return}pool=shuffle(pool).slice(0,n)}else if(mode==='mistakes'||mode==='favorites'){const ids=mode==='mistakes'?S.mistakes:S.favorites;pool=pool.filter(q=>ids.includes(q.id));if(topic)pool=pool.filter(q=>q.topic===topic);pool=shuffle(pool)}else pool=shuffle(pool);
     if(!pool.length){notify('В этом режиме пока нет вопросов');return}quiz={mode,ids:pool.map(q=>q.id),answers:{},checked:{},recorded:[],index:0,started:Date.now(),deadline:mode==='exam'?Date.now()+20*60*1000:null};window.__answerWrites=[];activeAttemptId=await createAttempt(mode,pool.length);quiz.attemptId=activeAttemptId;persist();await saveSession();renderExtendedQuiz();};
-  window.record=function(q,v){if(!quiz||quiz.recorded.includes(q.id))return;quiz.recorded.push(q.id);const ok=correct(q,v);S.streaks[q.id]=ok?(S.streaks[q.id]||0)+1:0;S.progress=S.progress||{};const prev=S.progress[q.id]||{attempts:0,correct_attempts:0};S.progress[q.id]={attempts:prev.attempts+1,correct_attempts:prev.correct_attempts+(ok?1:0),consecutive_correct:S.streaks[q.id],is_mastered:S.streaks[q.id]>=3,needs_review:!ok};if(!ok&&!S.mistakes.includes(q.id))S.mistakes.push(q.id);if(ok&&S.streaks[q.id]>=3)S.mistakes=S.mistakes.filter(x=>x!==q.id);save();if(window.__answerWrites)window.__answerWrites.push(saveAnswer(q,v,ok));else saveAnswer(q,v,ok)};
+  window.record=function(q,v){if(!quiz||quiz.recorded.includes(q.id))return;quiz.recorded.push(q.id);const ok=correct(q,v);S.streaks[q.id]=ok?(S.streaks[q.id]||0)+1:0;S.progress=S.progress||{};const prev=S.progress[q.id]||{attempts:0,correct_attempts:0};S.progress[q.id]={attempts:prev.attempts+1,correct_attempts:prev.correct_attempts+(ok?1:0),consecutive_correct:S.streaks[q.id],is_mastered:S.streaks[q.id]>=3,needs_review:!ok,updated_at:new Date().toISOString()};if(!ok&&!S.mistakes.includes(q.id))S.mistakes.push(q.id);if(ok&&S.streaks[q.id]>=3)S.mistakes=S.mistakes.filter(x=>x!==q.id);save();if(window.__answerWrites)window.__answerWrites.push(saveAnswer(q,v,ok));else saveAnswer(q,v,ok)};
   function normalizeAnswer(v){return String(v??'').trim().toLocaleLowerCase('ru').replace(/ё/g,'е').replace(/\s+/g,' ')}
   window.correct=function(q,v){if(!q)return false;if(q.type==='term')return (q.accepted||[]).some(a=>normalizeAnswer(a)===normalizeAnswer(v));if(q.type==='matching'){if(!v||typeof v!=='object')return false;return (q.pairs||[]).every((p,i)=>String(v[i])===String(p.right))}const a=Array.isArray(v)?[...v].sort((x,y)=>x-y):[];const b=[...(q.correct||[])].sort((x,y)=>x-y);return a.length===b.length&&a.every((x,i)=>x===b[i])};
   function renderExtendedQuiz(){const el=$('#main');if(!quiz?.ids?.length){el.innerHTML='<div class="panel empty">Нет вопросов для повторения.</div>';return}const q=Q.find(x=>x.id===quiz.ids[quiz.index]);if(!q){el.innerHTML='<div class="panel empty">Вопрос не найден в базе.</div>';return}const exam=quiz.mode==='exam',done=!!quiz.checked[q.id],v=quiz.answers[q.id];const left=exam?Math.max(0,(quiz.deadline||quiz.started+1200000)-Date.now()):0;if(exam&&left===0){finishExtended();return}const timer=String(Math.floor(left/60000)).padStart(2,'0')+':'+String(Math.floor(left%60000/1000)).padStart(2,'0');let answerUI='';if(q.type==='term')answerUI=`<input id="termAnswer" class="answerinput" placeholder="Введите термин" value="${esc2(v||'')}" ${done?'disabled':''}>`;else if(q.type==='matching'){answerUI=`<div class="match-grid">${(q.pairs||[]).map((p,i)=>`<div class="match-item"><span>${esc2(p.left)}</span><select class="answerinput" data-match="${i}" ${done?'disabled':''}><option value="">Выберите…</option>${shuffle((q.pairs||[]).map(x=>x.right)).map(x=>`<option value="${esc2(x)}" ${v?.[i]===x?'selected':''}>${esc2(x)}</option>`).join('')}</select></div>`).join('')}</div>`}else answerUI=`<div class="options">${(q.options||[]).map((o,i)=>{const sel=(v||[]).includes(i);let cls=sel?'selected':'';if(done){if((q.correct||[]).includes(i))cls='correct';else if(sel)cls='wrong'}return `<button class="option ${cls}" ${done?'disabled':''} onclick="choose(${i})"><span class="letter">${String.fromCharCode(65+i)}</span><span>${esc2(o)}</span></button>`}).join('')}</div>`;
@@ -188,12 +213,30 @@
   window.check=window.checkExtended;
   window.toggleFav=(id)=>{S.favorites=S.favorites.includes(id)?S.favorites.filter(x=>x!==id):[...S.favorites,id];save();if(db&&currentUser){const p=S.favorites.includes(id)?db.from('gorenie_favorites').upsert({user_id:currentUser.id,question_id:id}):db.from('gorenie_favorites').delete().eq('user_id',currentUser.id).eq('question_id',id);safe(p)}render()};
   // persist on refresh: local fallback always, cloud session when authenticated.
+  let stateSyncReady=false,stateSyncTimer=null,stateSyncInFlight=false,stateSyncPending=false;
+  async function pushCloudState(){
+    if(!db||!currentUser||!stateSyncReady)return;
+    if(stateSyncInFlight){stateSyncPending=true;return;}
+    stateSyncInFlight=true;
+    try{
+      const snapshot=JSON.parse(JSON.stringify(S));
+      const {error}=await db.from('gorenie_user_state').upsert({user_id:currentUser.id,state:snapshot,updated_at:new Date().toISOString()},{onConflict:'user_id'});
+      if(error)throw error;
+    }catch(e){console.error('Cloud progress backup failed:',e);notify('Прогресс сохранён в браузере; облачная копия пока не обновилась.');}
+    finally{stateSyncInFlight=false;if(stateSyncPending){stateSyncPending=false;scheduleCloudStateSync();}}
+  }
+  function scheduleCloudStateSync(){
+    if(!db||!currentUser||!stateSyncReady)return;
+    clearTimeout(stateSyncTimer);
+    stateSyncTimer=setTimeout(()=>{pushCloudState()},350);
+  }
+  const originalSave=window.__gorenieLocalSave;
+  if(typeof originalSave!=='function')throw new Error('Local save() function is unavailable');
+  window.save=function(){try{originalSave()}finally{scheduleCloudStateSync()}};
   const oldPersist=window.persist;
-  // index.html registered its original persist function before this file loaded.
-  // Remove that stale handler: it does not know about the extended quiz engine.
   if(oldPersist)window.removeEventListener('beforeunload',oldPersist);
   const persistAll=()=>{try{if(quiz){S.active=quiz;save()}else if(S.active){save()}if(db&&currentUser&&quiz)saveSession()}catch(e){console.error('Не удалось сохранить прогресс перед закрытием страницы',e)}};
-  window.persist= persistAll;
+  window.persist=persistAll;
   window.addEventListener('beforeunload',persistAll);
   window.addEventListener('pagehide',persistAll);
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')persistAll()});
